@@ -322,8 +322,8 @@ export function PaymentMethodSelector({
               {paymMethod === "natcash" && (
                 <p className="text-[11px] text-muted-foreground leading-snug">
                   {fr
-                    ? "Entrez votre numéro Natcom/NatCash pour recevoir une invite USSD directe sur votre téléphone si la redirection web est indisponible."
-                    : "Enter your Natcom/NatCash phone number to receive a direct USSD payment prompt if NatCash web checkout is unavailable."}
+                    ? "Entrez un numéro Natcom/NatCash actif (509 32/33/40/42/43...) pour recevoir une invite USSD directe si le paiement web NatCash est indisponible."
+                    : "Enter an active Natcom/NatCash number (509 32/33/40/42/43...) to receive a direct USSD prompt if NatCash web checkout is unavailable."}
                 </p>
               )}
             </div>

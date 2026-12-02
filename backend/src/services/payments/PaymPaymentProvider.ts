@@ -267,9 +267,6 @@ export class PaymPaymentProvider implements PaymentProvider {
         montant: htgAmount,
         payment_method: paymentMethod,
         phone_number: normalizedPhone,
-        return_url: returnUrl,
-        lien_retour: returnUrl,
-        redirect_url: returnUrl,
       });
 
       const isUssdSuccess =
@@ -281,7 +278,11 @@ export class PaymPaymentProvider implements PaymentProvider {
 
       if (!isUssdSuccess || !ussdRes.data) {
         const cleanMsg = ussdRes.data?.message || "Payment gateway could not initiate USSD prompt.";
-        throw new AppError(ussdRes.httpStatus >= 500 ? 502 : 400, "PAYMENT_GATEWAY_ERROR", cleanMsg);
+        throw new AppError(
+          ussdRes.httpStatus >= 500 ? 503 : 400,
+          "PAYMENT_GATEWAY_ERROR",
+          `${cleanMsg} Please verify your phone number or try MonCash / PayPal.`
+        );
       }
 
       const label = paymentMethod === "natcash_ussd" ? "NatCash" : "MonCash";
@@ -328,9 +329,6 @@ export class PaymPaymentProvider implements PaymentProvider {
           montant: htgAmount,
           payment_method: "natcash_ussd",
           phone_number: normalizedPhone,
-          return_url: returnUrl,
-          lien_retour: returnUrl,
-          redirect_url: returnUrl,
         });
 
         const isUssdOk =
@@ -351,8 +349,12 @@ export class PaymPaymentProvider implements PaymentProvider {
           };
         }
 
-        const errMsg = ussdRes.data?.message || "NatCash USSD payment could not be initiated. Please try MonCash or PayPal.";
-        throw new AppError(502, "PAYMENT_GATEWAY_ERROR", errMsg);
+        const gatewayReason = ussdRes.data?.message ? ` (${ussdRes.data.message})` : "";
+        throw new AppError(
+          503,
+          "NATCASH_GATEWAY_UNAVAILABLE",
+          `NatCash gateway could not process this request right now${gatewayReason}. Make sure you entered an active Natcom/NatCash number (e.g. 509 32/33/40/42/43xxxxxx), or switch to MonCash or PayPal.`
+        );
       }
 
       throw new AppError(
@@ -367,7 +369,7 @@ export class PaymPaymentProvider implements PaymentProvider {
         primaryRes.data?.message ||
         `Pay'm payment service returned status ${primaryRes.httpStatus}. Please try again or use another payment method.`;
       throw new AppError(
-        primaryRes.httpStatus >= 500 ? 502 : 400,
+        primaryRes.httpStatus >= 500 ? 503 : 400,
         "PAYMENT_GATEWAY_ERROR",
         safeMessage
       );

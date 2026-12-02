@@ -322,11 +322,50 @@ describe("Payment Providers Integration & Security Test Suite", () => {
       expect(capturedBodies[0].payment_method).toBe("natcash");
       expect(capturedBodies[1].payment_method).toBe("natcash_ussd");
       expect(capturedBodies[1].phone_number).toBe("50932123456");
+      expect(capturedBodies[1].return_url).toBeUndefined();
       expect(capturedBodies[1].refference_id).not.toBe(capturedBodies[0].refference_id);
       expect(session.sessionId).toBe("261202776602");
       expect(session.isUssd).toBe(true);
       expect(session.phoneNumber).toBe("50932123456");
       expect(session.instructions).toContain("50932123456");
+    });
+
+    it("throws structured 503 NATCASH_GATEWAY_UNAVAILABLE when both NatCash redirect and USSD return 503", async () => {
+      global.fetch = vi.fn().mockImplementation(async (url: string, opts: any) => {
+        if (url.includes("/api/paiement-marchand")) {
+          const body = JSON.parse(opts.body);
+          if (body.payment_method === "natcash") {
+            return {
+              ok: false,
+              status: 503,
+              text: async () => JSON.stringify({ status: false, message: "Erreur lors de la création de la transaction Natcash" }),
+            };
+          }
+          if (body.payment_method === "natcash_ussd") {
+            return {
+              ok: false,
+              status: 503,
+              text: async () => JSON.stringify({ status: false, message: "NatCash Push-to-Pay: erreur serveur (504)" }),
+            };
+          }
+        }
+        return { ok: false, status: 500, text: async () => "err" };
+      }) as any;
+
+      await expect(
+        paym.createCheckoutSession({
+          paymentId: "pay_test_natcash_down",
+          amount: 50,
+          currency: "USD",
+          metadata: {
+            paymentMethod: "natcash",
+            phoneNumber: "50939460747",
+          },
+        })
+      ).rejects.toMatchObject({
+        statusCode: 503,
+        code: "NATCASH_GATEWAY_UNAVAILABLE",
+      });
     });
 
     it("throws structured 503 AppError when NatCash redirect is unavailable and no phoneNumber is provided", async () => {

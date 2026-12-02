@@ -105,6 +105,7 @@ function TrackApplicationPage() {
   const [paymMethod, setPaymMethod] = useState("moncash");
   const [paymPhoneNumber, setPaymPhoneNumber] = useState("");
   const [paymentInstructions, setPaymentInstructions] = useState<string | null>(null);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [ussdSession, setUssdSession] = useState<{
     paymentId?: string;
     internalReference?: string;
@@ -371,6 +372,7 @@ function TrackApplicationPage() {
 
     setInitiatingPayment(true);
     setPaymentInstructions(null);
+    setPaymentError(null);
     setUssdSession(null);
     try {
       const cohortId = appData.cohort?.id || appData.payment?.cohortId || undefined;
@@ -401,10 +403,14 @@ function TrackApplicationPage() {
         });
         toast.info(res.instructions);
       } else {
-        toast.error("Unable to generate payment checkout link. Please try again.");
+        const msg = "Unable to generate payment checkout link. Please try again.";
+        setPaymentError(msg);
+        toast.error(msg);
       }
     } catch (err: any) {
-      toast.error(err.message || "Failed to initiate payment. Please try again.");
+      const msg = err.message || "Failed to initiate payment. Please try again.";
+      setPaymentError(msg);
+      toast.error(msg);
     } finally {
       setInitiatingPayment(false);
     }
@@ -719,12 +725,19 @@ function TrackApplicationPage() {
                       const id = typeof p === "string" ? p : p?.id || p?.provider;
                       if (id) {
                         setSelectedProvider(id.toLowerCase() as any);
+                        setPaymentError(null);
                       }
                     }}
                     paymMethod={paymMethod}
-                    onSelectPaymMethod={setPaymMethod}
+                    onSelectPaymMethod={(m: string) => {
+                      setPaymMethod(m);
+                      setPaymentError(null);
+                    }}
                     phoneNumber={paymPhoneNumber}
-                    onChangePhoneNumber={setPaymPhoneNumber}
+                    onChangePhoneNumber={(val: string) => {
+                      setPaymPhoneNumber(val);
+                      setPaymentError(null);
+                    }}
                     amount={
                       Number(appData.payment?.amount) > 0
                         ? Number(appData.payment?.amount)
@@ -745,6 +758,41 @@ function TrackApplicationPage() {
                     disabled={redirecting || initiatingPayment}
                   />
                 </div>
+
+                {paymentError && (
+                  <div className="mt-4 p-4 rounded-xl bg-destructive/10 border border-destructive/25 text-sm space-y-3">
+                    <div className="flex items-start gap-2 text-destructive font-medium">
+                      <AlertCircle className="size-4 shrink-0 mt-0.5" />
+                      <span>{paymentError}</span>
+                    </div>
+                    {getSelectedProviderName() === "paym" && paymMethod === "natcash" && (
+                      <div className="flex flex-wrap gap-2 pl-6">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setPaymMethod("moncash");
+                            setPaymentError(null);
+                          }}
+                        >
+                          {fr ? "Passer à MonCash" : "Switch to MonCash"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setSelectedProvider("paypal");
+                            setPaymentError(null);
+                          }}
+                        >
+                          {fr ? "Passer à PayPal" : "Switch to PayPal"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {paymentInstructions && (
                   <div className="mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-sm space-y-3">
