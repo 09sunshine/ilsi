@@ -103,7 +103,14 @@ function TrackApplicationPage() {
   const [initiatingPayment, setInitiatingPayment] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<"paypal" | "paym" | "stripe">("paypal");
   const [paymMethod, setPaymMethod] = useState("moncash");
+  const [paymPhoneNumber, setPaymPhoneNumber] = useState("");
   const [paymentInstructions, setPaymentInstructions] = useState<string | null>(null);
+  const [ussdSession, setUssdSession] = useState<{
+    paymentId?: string;
+    internalReference?: string;
+    sessionId?: string;
+  } | null>(null);
+  const [checkingUssd, setCheckingUssd] = useState(false);
 
   // Account Password Creation state
   const [newPassword, setNewPassword] = useState("");
@@ -320,6 +327,42 @@ function TrackApplicationPage() {
     return locale === "fr" ? "Carte bancaire" : "Card";
   };
 
+  const verifyActiveUssdPayment = async (silent = false) => {
+    if (!ussdSession || !appData?.applicationId) return;
+    if (!silent) setCheckingUssd(true);
+    try {
+      const res = await api.verifyProviderPayment({
+        provider: "paym",
+        paymentId: ussdSession.paymentId,
+        referenceId: ussdSession.internalReference,
+        transactionId: ussdSession.sessionId,
+        applicationId: appData.applicationId,
+      });
+      if (res.status === "PAID" || res.status === "succeeded") {
+        setUssdSession(null);
+        setPaymentInstructions(null);
+        toast.success(t("payment.confirmed"));
+        fetchStatus(appData.applicationId);
+      } else if (!silent) {
+        toast.info(t("payment.pendingRetry") || t("payment.pending"));
+      }
+    } catch (err: any) {
+      if (!silent) {
+        toast.error(err.message || t("payment.failed"));
+      }
+    } finally {
+      if (!silent) setCheckingUssd(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!ussdSession || !appData?.applicationId) return;
+    const interval = window.setInterval(() => {
+      void verifyActiveUssdPayment(true);
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [ussdSession, appData?.applicationId]);
+
   const handlePay = async () => {
     if (!appData?.applicationId) {
       toast.error("Application data missing. Please check your status first.");
@@ -328,9 +371,11 @@ function TrackApplicationPage() {
 
     setInitiatingPayment(true);
     setPaymentInstructions(null);
+    setUssdSession(null);
     try {
       const cohortId = appData.cohort?.id || appData.payment?.cohortId || undefined;
       const providerId = getSelectedProviderName();
+      const cleanedPhone = paymPhoneNumber.trim();
       const res = await api.createPaymentIntent({
         applicationId: appData.applicationId,
         cohortId,
@@ -341,6 +386,7 @@ function TrackApplicationPage() {
           "USD",
         provider: providerId,
         paymMethod: providerId === "paym" ? paymMethod : undefined,
+        phoneNumber: providerId === "paym" && cleanedPhone ? cleanedPhone : undefined,
       });
 
       if (res.checkoutUrl) {
@@ -348,7 +394,12 @@ function TrackApplicationPage() {
         window.location.href = res.checkoutUrl;
       } else if (res.instructions) {
         setPaymentInstructions(res.instructions);
-        toast.info("Please follow the instructions below to complete your payment.");
+        setUssdSession({
+          paymentId: res.paymentId,
+          internalReference: res.internalReference,
+          sessionId: res.sessionId,
+        });
+        toast.info(res.instructions);
       } else {
         toast.error("Unable to generate payment checkout link. Please try again.");
       }
@@ -672,6 +723,8 @@ function TrackApplicationPage() {
                     }}
                     paymMethod={paymMethod}
                     onSelectPaymMethod={setPaymMethod}
+                    phoneNumber={paymPhoneNumber}
+                    onChangePhoneNumber={setPaymPhoneNumber}
                     amount={
                       Number(appData.payment?.amount) > 0
                         ? Number(appData.payment?.amount)
@@ -694,9 +747,38 @@ function TrackApplicationPage() {
                 </div>
 
                 {paymentInstructions && (
-                  <div className="mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-sm space-y-1">
-                    <div className="font-semibold text-amber-700 dark:text-amber-400">Payment Instructions:</div>
+                  <div className="mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-sm space-y-3">
+                    <div className="font-semibold text-amber-700 dark:text-amber-400">
+                      {fr ? "Instructions de paiement USSD :" : "USSD Payment Instructions:"}
+                    </div>
                     <div className="text-foreground whitespace-pre-wrap">{paymentInstructions}</div>
+                    {ussdSession && (
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={checkingUssd}
+                          onClick={() => void verifyActiveUssdPayment(false)}
+                        >
+                          {checkingUssd ? (
+                            <>
+                              <Loader2 className="mr-2 size-3.5 animate-spin" />
+                              {fr ? "Vérification..." : "Checking..."}
+                            </>
+                          ) : fr ? (
+                            "J'ai validé le paiement — Vérifier"
+                          ) : (
+                            "I've Confirmed on My Phone — Verify Now"
+                          )}
+                        </Button>
+                        <span className="text-xs text-muted-foreground">
+                          {fr
+                            ? "Vérification automatique toutes les 5 secondes..."
+                            : "Automatically checking status every 5 seconds..."}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 

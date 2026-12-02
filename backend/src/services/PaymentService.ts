@@ -21,6 +21,8 @@ export interface PaymentIntentResult {
   sessionId?: string;
   internalReference?: string;
   provider?: string;
+  instructions?: string;
+  isUssd?: boolean;
 }
 
 export class PaymentService {
@@ -283,8 +285,15 @@ export class PaymentService {
         },
       });
 
-      if (session?.sessionId) {
-        await pool.query(`UPDATE payments SET provider_order_id = $1 WHERE id = $2`, [session.sessionId, p.id]);
+      const effectiveInternalRef = session.merchantReference || freshInternalRef;
+      if (session?.sessionId || session?.merchantReference) {
+        await pool.query(
+          `UPDATE payments 
+           SET provider_order_id = COALESCE($1, provider_order_id),
+               internal_reference = $2
+           WHERE id = $3`,
+          [session.sessionId || null, effectiveInternalRef, p.id]
+        );
       }
 
       return {
@@ -296,8 +305,10 @@ export class PaymentService {
         status: p.status,
         checkoutUrl: session.checkoutUrl,
         sessionId: session.sessionId || p.provider_order_id,
-        internalReference: freshInternalRef,
+        internalReference: effectiveInternalRef,
         provider: selectedProviderName,
+        instructions: session.instructions,
+        isUssd: session.isUssd,
       };
     }
 
@@ -348,8 +359,15 @@ export class PaymentService {
       },
     });
 
-    if (checkoutSession?.sessionId) {
-      await pool.query(`UPDATE payments SET provider_order_id = $1 WHERE id = $2`, [checkoutSession.sessionId, payment.id]);
+    const effectiveNewRef = checkoutSession.merchantReference || internalReference;
+    if (checkoutSession?.sessionId || checkoutSession?.merchantReference) {
+      await pool.query(
+        `UPDATE payments 
+         SET provider_order_id = COALESCE($1, provider_order_id),
+             internal_reference = $2
+         WHERE id = $3`,
+        [checkoutSession.sessionId || null, effectiveNewRef, payment.id]
+      );
     }
 
     return {
@@ -361,8 +379,10 @@ export class PaymentService {
       status: payment.status,
       checkoutUrl: checkoutSession.checkoutUrl,
       sessionId: checkoutSession.sessionId,
-      internalReference,
+      internalReference: effectiveNewRef,
       provider: selectedProviderName,
+      instructions: checkoutSession.instructions,
+      isUssd: checkoutSession.isUssd,
     };
   }
 

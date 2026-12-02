@@ -16,6 +16,7 @@ export interface CreateDonationCheckoutParams {
   message?: string;
   provider?: string;
   paymMethod?: string;
+  phoneNumber?: string;
 }
 
 export interface DonationCheckoutResult {
@@ -28,6 +29,8 @@ export interface DonationCheckoutResult {
   status: string;
   provider: string;
   internalReference?: string;
+  instructions?: string;
+  isUssd?: boolean;
 }
 
 export interface DonationVerificationResult {
@@ -138,6 +141,9 @@ export class DonationService {
     // 3. Dispatch to appropriate provider
     let sessionId = "";
     let checkoutUrl = "";
+    let instructions: string | undefined;
+    let isUssd: boolean | undefined;
+    let effectiveReference = internalReference;
 
     if (providerName === "PAYPAL") {
       const paypalProvider = PaymentProviderRegistry.getProvider("PAYPAL");
@@ -176,6 +182,7 @@ export class DonationService {
         metadata: {
           merchantReference: internalReference,
           paymentMethod: params.paymMethod || "all",
+          phoneNumber: params.phoneNumber || params.phone,
           type: "DONATION",
           donationId: donation.id,
         },
@@ -183,10 +190,13 @@ export class DonationService {
 
       sessionId = session.sessionId;
       checkoutUrl = session.checkoutUrl;
+      instructions = session.instructions;
+      isUssd = session.isUssd;
+      effectiveReference = session.merchantReference || internalReference;
 
       await pool.query(
-        `UPDATE donations SET provider_order_id = $1 WHERE id = $2`,
-        [sessionId, donation.id]
+        `UPDATE donations SET provider_order_id = $1, internal_reference = $2 WHERE id = $3`,
+        [sessionId, effectiveReference, donation.id]
       );
     } else if (providerName === "STRIPE") {
       // Kept intact when STRIPE_ENABLED is active
@@ -274,7 +284,9 @@ export class DonationService {
       frequency,
       status: "PENDING",
       provider: providerName,
-      internalReference,
+      internalReference: effectiveReference,
+      instructions,
+      isUssd,
     };
   }
 

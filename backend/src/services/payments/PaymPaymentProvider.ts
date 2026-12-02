@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { env } from "../../config/env.js";
+import { AppError } from "../../constants/errors.js";
 import {
   PaymentProvider,
   CreateCheckoutParams,
@@ -148,6 +149,67 @@ export class PaymPaymentProvider implements PaymentProvider {
   }
 
   /**
+   * Normalizes Haitian phone numbers to documented Pay'm format: 509XXXXXXXX
+   */
+  normalizeHaitianPhone(rawPhone?: string): string | null {
+    if (!rawPhone) return null;
+    const digits = rawPhone.replace(/\D/g, "");
+    if (digits.length === 8) {
+      return `509${digits}`;
+    }
+    if (digits.length === 11 && digits.startsWith("509")) {
+      return digits;
+    }
+    return null;
+  }
+
+  /**
+   * Executes POST /api/paiement-marchand against Pay'm API
+   */
+  private async requestPaymMerchantSession(
+    baseUrl: string,
+    requestBody: Record<string, any>
+  ): Promise<{
+    ok: boolean;
+    httpStatus: number;
+    data?: {
+      status: boolean | string;
+      message: string;
+      url?: string | null;
+      transaction_id?: string;
+    };
+    rawText: string;
+  }> {
+    const res = await fetch(`${baseUrl}/api/paiement-marchand`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(requestBody),
+    });
+
+    let rawText = "";
+    let parsed: any = null;
+    if (typeof res.text === "function") {
+      rawText = await res.text();
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    } else if (typeof res.json === "function") {
+      parsed = await res.json();
+      rawText = JSON.stringify(parsed);
+    }
+
+    if (!res.ok) {
+      return { ok: false, httpStatus: res.status, data: parsed || undefined, rawText };
+    }
+
+    return { ok: true, httpStatus: res.status, data: parsed, rawText };
+  }
+
+  /**
    * Initiates a merchant payment with Pay'm: POST /api/paiement-marchand
    */
   async createCheckoutSession(params: CreateCheckoutParams): Promise<CheckoutSessionResult> {
@@ -160,14 +222,14 @@ export class PaymPaymentProvider implements PaymentProvider {
 
     // Selected payment method: moncash, moncash_ussd, kashpaw, natcash, natcash_ussd, carte, all
     const paymentMethod = params.metadata?.paymentMethod || "all";
-    const phoneNumber = params.metadata?.phoneNumber;
+    const rawPhoneNumber = params.metadata?.phoneNumber;
 
     // Retrieve live market exchange rates (cached for 12 hours)
     const rates = await PaymPaymentProvider.getLiveExchangeRates();
     const effectiveRate = params.currency.toUpperCase() === "EUR" ? rates.eurToHtg : rates.usdToHtg;
 
     // Calculate HTG amount according to documented API rules
-    const { htgAmount, exchangeRate, isConverted } = this.calculateHtgAmount(
+    const { htgAmount } = this.calculateHtgAmount(
       params.amount,
       params.currency,
       effectiveRate
@@ -188,6 +250,51 @@ export class PaymPaymentProvider implements PaymentProvider {
             params.applicationId ? `&id=${params.applicationId}` : ""
           }&refference_id=${merchantReference}`);
 
+    // Explicit USSD methods (moncash_ussd / natcash_ussd) require a valid Haitian phone number
+    if (paymentMethod === "moncash_ussd" || paymentMethod === "natcash_ussd") {
+      const normalizedPhone = this.normalizeHaitianPhone(rawPhoneNumber);
+      if (!normalizedPhone) {
+        throw new AppError(
+          400,
+          "INVALID_PHONE_NUMBER",
+          "Please enter a valid 8-digit Haitian phone number (e.g. 50932123456) to receive the USSD payment prompt."
+        );
+      }
+
+      const ussdRes = await this.requestPaymMerchantSession(baseUrl, {
+        client_id: clientId,
+        refference_id: merchantReference,
+        montant: htgAmount,
+        payment_method: paymentMethod,
+        phone_number: normalizedPhone,
+        return_url: returnUrl,
+        lien_retour: returnUrl,
+        redirect_url: returnUrl,
+      });
+
+      const isUssdSuccess =
+        ussdRes.ok &&
+        ussdRes.data &&
+        (ussdRes.data.status === true ||
+          String(ussdRes.data.status).toLowerCase() === "true" ||
+          Boolean(ussdRes.data.transaction_id));
+
+      if (!isUssdSuccess || !ussdRes.data) {
+        const cleanMsg = ussdRes.data?.message || "Payment gateway could not initiate USSD prompt.";
+        throw new AppError(ussdRes.httpStatus >= 500 ? 502 : 400, "PAYMENT_GATEWAY_ERROR", cleanMsg);
+      }
+
+      const label = paymentMethod === "natcash_ussd" ? "NatCash" : "MonCash";
+      return {
+        sessionId: ussdRes.data.transaction_id || merchantReference,
+        checkoutUrl: "",
+        isUssd: true,
+        phoneNumber: normalizedPhone,
+        merchantReference,
+        instructions: `A ${label} USSD payment prompt for ${htgAmount.toLocaleString()} HTG has been sent to ${normalizedPhone}. Please check your phone, enter your PIN to confirm, and wait a few seconds for automatic verification.`,
+      };
+    }
+
     const requestBody: Record<string, any> = {
       client_id: clientId,
       refference_id: merchantReference, // Exact documented parameter spelling
@@ -198,33 +305,82 @@ export class PaymPaymentProvider implements PaymentProvider {
       redirect_url: returnUrl,
     };
 
-    if (phoneNumber && (paymentMethod === "moncash_ussd" || paymentMethod === "natcash_ussd")) {
-      requestBody.phone_number = phoneNumber;
+    const primaryRes = await this.requestPaymMerchantSession(baseUrl, requestBody);
+
+    // Handle Pay'm NatCash web-redirect unavailability by cleanly falling back to NatCash USSD when phoneNumber is provided,
+    // or surfacing a clear actionable error (never an unhandled 500 HTML error).
+    if (!primaryRes.ok && paymentMethod === "natcash") {
+      if (rawPhoneNumber && rawPhoneNumber.trim().length > 0) {
+        const normalizedPhone = this.normalizeHaitianPhone(rawPhoneNumber);
+        if (!normalizedPhone) {
+          throw new AppError(
+            400,
+            "INVALID_PHONE_NUMBER",
+            "Please enter a valid 8-digit Haitian NatCash phone number (e.g. 50932123456)."
+          );
+        }
+
+        // Fresh unique reference so Pay'm never rejects a duplicate reference code
+        const ussdRef = this.generateMerchantReference(params.paymentId);
+        const ussdRes = await this.requestPaymMerchantSession(baseUrl, {
+          client_id: clientId,
+          refference_id: ussdRef,
+          montant: htgAmount,
+          payment_method: "natcash_ussd",
+          phone_number: normalizedPhone,
+          return_url: returnUrl,
+          lien_retour: returnUrl,
+          redirect_url: returnUrl,
+        });
+
+        const isUssdOk =
+          ussdRes.ok &&
+          ussdRes.data &&
+          (ussdRes.data.status === true ||
+            String(ussdRes.data.status).toLowerCase() === "true" ||
+            Boolean(ussdRes.data.transaction_id));
+
+        if (isUssdOk && ussdRes.data) {
+          return {
+            sessionId: ussdRes.data.transaction_id || ussdRef,
+            checkoutUrl: "",
+            isUssd: true,
+            phoneNumber: normalizedPhone,
+            merchantReference: ussdRef,
+            instructions: `A NatCash USSD payment prompt for ${htgAmount.toLocaleString()} HTG has been sent to ${normalizedPhone}. Please check your phone, enter your NatCash PIN to approve the payment, and wait a few seconds for automatic verification.`,
+          };
+        }
+
+        const errMsg = ussdRes.data?.message || "NatCash USSD payment could not be initiated. Please try MonCash or PayPal.";
+        throw new AppError(502, "PAYMENT_GATEWAY_ERROR", errMsg);
+      }
+
+      throw new AppError(
+        503,
+        "NATCASH_REDIRECT_UNAVAILABLE",
+        "NatCash web checkout is currently unavailable from the gateway. Enter your NatCash phone number (509XXXXXXXX) to pay directly via USSD prompt on your phone, or use MonCash / PayPal."
+      );
     }
 
-    const res = await fetch(`${baseUrl}/api/paiement-marchand`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(requestBody),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Pay'm Merchant Payment creation failed: ${res.status} ${errText}`);
+    if (!primaryRes.ok) {
+      const safeMessage =
+        primaryRes.data?.message ||
+        `Pay'm payment service returned status ${primaryRes.httpStatus}. Please try again or use another payment method.`;
+      throw new AppError(
+        primaryRes.httpStatus >= 500 ? 502 : 400,
+        "PAYMENT_GATEWAY_ERROR",
+        safeMessage
+      );
     }
 
-    const data = (await res.json()) as {
-      status: boolean | string;
-      message: string;
-      url?: string | null;
-      transaction_id?: string;
-    };
-
+    const data = primaryRes.data || ({} as any);
     const isSuccess = data.status === true || String(data.status).toLowerCase() === "true";
     if (!isSuccess && !data.transaction_id) {
-      throw new Error(`Pay'm returned error: ${data.message || "Failed to create transaction"}`);
+      throw new AppError(
+        502,
+        "PAYMENT_GATEWAY_ERROR",
+        `Pay'm returned error: ${data.message || "Failed to create transaction"}`
+      );
     }
 
     // Attach conversion metadata to session result if applicable
@@ -233,6 +389,7 @@ export class PaymPaymentProvider implements PaymentProvider {
     return {
       sessionId: data.transaction_id || merchantReference,
       checkoutUrl,
+      merchantReference,
     };
   }
 

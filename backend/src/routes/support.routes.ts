@@ -25,7 +25,7 @@ router.post(
   validateRequest({ body: supportSchemas.donate }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { name, email, phone, amount, currency, frequency, message, provider, paymMethod } = req.body;
+      const { name, email, phone, amount, currency, frequency, message, provider, paymMethod, phoneNumber } = req.body;
       const checkoutResult = await DonationService.createDonationCheckout({
         name,
         email,
@@ -36,6 +36,7 @@ router.post(
         message,
         provider,
         paymMethod,
+        phoneNumber,
       });
 
       res.status(201).json({

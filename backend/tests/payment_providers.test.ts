@@ -272,6 +272,95 @@ describe("Payment Providers Integration & Security Test Suite", () => {
       expect(session.checkoutUrl).toBe("https://plopplop.solutionip.app/redirect-paiement/173763124912345");
     });
 
+    it("falls back to natcash_ussd when Pay'm NatCash redirect returns 503 and phoneNumber is provided", async () => {
+      const capturedBodies: any[] = [];
+
+      global.fetch = vi.fn().mockImplementation(async (url: string, opts: any) => {
+        if (url.includes("/api/paiement-marchand")) {
+          const body = JSON.parse(opts.body);
+          capturedBodies.push(body);
+          if (body.payment_method === "natcash") {
+            return {
+              ok: false,
+              status: 503,
+              text: async () =>
+                JSON.stringify({
+                  status: false,
+                  message: "Erreur lors de la création de la transaction Natcash",
+                  raw_response: { raw_response: "<html><title>403 Forbidden</title></html>" },
+                }),
+            };
+          }
+          if (body.payment_method === "natcash_ussd") {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  status: true,
+                  message: "success",
+                  url: null,
+                  transaction_id: "261202776602",
+                }),
+            };
+          }
+        }
+        return { ok: false, status: 500, text: async () => "err" };
+      }) as any;
+
+      const session = await paym.createCheckoutSession({
+        paymentId: "pay_test_natcash",
+        amount: 50,
+        currency: "USD",
+        metadata: {
+          paymentMethod: "natcash",
+          phoneNumber: "3212-3456", // 8 digits should normalize to 50932123456
+        },
+      });
+
+      expect(capturedBodies).toHaveLength(2);
+      expect(capturedBodies[0].payment_method).toBe("natcash");
+      expect(capturedBodies[1].payment_method).toBe("natcash_ussd");
+      expect(capturedBodies[1].phone_number).toBe("50932123456");
+      expect(capturedBodies[1].refference_id).not.toBe(capturedBodies[0].refference_id);
+      expect(session.sessionId).toBe("261202776602");
+      expect(session.isUssd).toBe(true);
+      expect(session.phoneNumber).toBe("50932123456");
+      expect(session.instructions).toContain("50932123456");
+    });
+
+    it("throws structured 503 AppError when NatCash redirect is unavailable and no phoneNumber is provided", async () => {
+      global.fetch = vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/api/paiement-marchand")) {
+          return {
+            ok: false,
+            status: 503,
+            text: async () =>
+              JSON.stringify({
+                status: false,
+                message: "Erreur lors de la création de la transaction Natcash",
+                raw_response: { raw_response: "<html><title>403 Forbidden</title></html>" },
+              }),
+          };
+        }
+        return { ok: false, status: 500, text: async () => "err" };
+      }) as any;
+
+      await expect(
+        paym.createCheckoutSession({
+          paymentId: "pay_test_natcash_nophone",
+          amount: 50,
+          currency: "USD",
+          metadata: {
+            paymentMethod: "natcash",
+          },
+        })
+      ).rejects.toMatchObject({
+        statusCode: 503,
+        code: "NATCASH_REDIRECT_UNAVAILABLE",
+      });
+    });
+
     it("verifies transaction with Pay'm backend using trans_status='ok'", async () => {
       global.fetch = vi.fn().mockImplementation(async (url: string) => {
         if (url.includes("/api/paiement-verify")) {

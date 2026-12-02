@@ -297,21 +297,35 @@ export function PaymentMethodSelector({
             })}
           </div>
 
-          {/* Conditional phone number input for USSD methods */}
-          {(paymMethod === "moncash_ussd" || paymMethod === "natcash_ussd") && (
+          {/* Phone number input for NatCash USSD fallback or explicit USSD methods */}
+          {(paymMethod === "natcash" || paymMethod === "moncash_ussd" || paymMethod === "natcash_ussd") && (
             <div className="space-y-1.5 pt-1">
               <Label className="text-xs font-medium">
-                {fr ? "Numéro de téléphone client (509XXXXXXXX)" : "Client Phone Number (509XXXXXXXX)"}
+                {paymMethod === "natcash"
+                  ? fr
+                    ? "Numéro de téléphone NatCash (509XXXXXXXX)"
+                    : "NatCash Phone Number (509XXXXXXXX)"
+                  : fr
+                  ? "Numéro de téléphone client (509XXXXXXXX)"
+                  : "Client Phone Number (509XXXXXXXX)"}
               </Label>
               <Input
                 type="tel"
-                placeholder="50912345678"
+                placeholder="50932123456"
                 value={phoneNumber}
                 onChange={(e) => {
                   onChangePhoneNumber?.(e.target.value);
                 }}
+                disabled={disabled}
                 className="h-10 text-sm bg-background font-mono"
               />
+              {paymMethod === "natcash" && (
+                <p className="text-[11px] text-muted-foreground leading-snug">
+                  {fr
+                    ? "Entrez votre numéro Natcom/NatCash pour recevoir une invite USSD directe sur votre téléphone si la redirection web est indisponible."
+                    : "Enter your Natcom/NatCash phone number to receive a direct USSD payment prompt if NatCash web checkout is unavailable."}
+                </p>
+              )}
             </div>
           )}
 

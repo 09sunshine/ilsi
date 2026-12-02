@@ -175,6 +175,8 @@ function DonationForm({ onDone }: { onDone: () => void }) {
   const [submitting, setSubmitting] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<"paypal" | "paym" | "stripe">("paypal");
   const [paymMethod, setPaymMethod] = useState("moncash");
+  const [paymPhoneNumber, setPaymPhoneNumber] = useState("");
+  const [ussdInstructions, setUssdInstructions] = useState<string | null>(null);
 
   const required = fr ? "Champ requis ou invalide." : "This field is required or invalid.";
 
@@ -221,15 +223,19 @@ function DonationForm({ onDone }: { onDone: () => void }) {
     }
     setErrors({});
     setSubmitting(true);
+    setUssdInstructions(null);
     try {
+      const cleanedPhone = paymPhoneNumber.trim();
       const res = await api.submitDonation({
         ...parsed.data,
         currency: fr ? "EUR" : "USD",
         provider: normProvider,
         paymMethod: normProvider === "paym" ? paymMethod : undefined,
+        phoneNumber: normProvider === "paym" && cleanedPhone ? cleanedPhone : undefined,
       });
 
       const checkoutUrl = (res as any)?.checkoutUrl || (res as any)?.data?.checkoutUrl;
+      const instructions = (res as any)?.instructions || (res as any)?.data?.instructions;
 
       if (checkoutUrl) {
         toast.info(
@@ -238,9 +244,10 @@ function DonationForm({ onDone }: { onDone: () => void }) {
             : `Redirecting to secure ${dynamicProviderLabel} checkout...`
         );
         window.location.href = checkoutUrl;
-      } else if ((res as any)?.instructions) {
-        toast.info((res as any).instructions);
-        onDone();
+      } else if (instructions) {
+        setUssdInstructions(instructions);
+        setSubmitting(false);
+        toast.info(instructions);
       } else {
         toast.success(
           fr
@@ -323,11 +330,19 @@ function DonationForm({ onDone }: { onDone: () => void }) {
           }}
           paymMethod={paymMethod}
           onSelectPaymMethod={setPaymMethod}
+          phoneNumber={paymPhoneNumber}
+          onChangePhoneNumber={setPaymPhoneNumber}
           amount={Number(amount) || 100}
           currency={fr ? "EUR" : "USD"}
           disabled={submitting}
         />
       </div>
+
+      {ussdInstructions && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-foreground">
+          {ussdInstructions}
+        </div>
+      )}
 
       <Button
         type="submit"

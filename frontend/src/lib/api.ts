@@ -183,6 +183,7 @@ export const api = {
       internalReference?: string;
       provider?: string;
       instructions?: string;
+      isUssd?: boolean;
     }>("/api/payments/create-intent", {
       method: "POST",
       body: JSON.stringify(data),
@@ -234,6 +235,8 @@ export const api = {
       status: string;
       provider: string;
       internalReference?: string;
+      instructions?: string;
+      isUssd?: boolean;
     }>("/api/support/donate", { method: "POST", body: JSON.stringify(data) }),
   verifyProviderDonation: (data: {
     provider: string;

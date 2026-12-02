@@ -20,6 +20,10 @@ export interface CreateCheckoutParams {
 export interface CheckoutSessionResult {
   sessionId: string;
   checkoutUrl: string;
+  instructions?: string;
+  isUssd?: boolean;
+  phoneNumber?: string;
+  merchantReference?: string;
 }
 
 export interface PaymentVerificationResult {
