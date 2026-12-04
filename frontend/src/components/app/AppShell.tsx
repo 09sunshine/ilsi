@@ -11,6 +11,8 @@ import {
   HeartHandshake,
   HelpCircle,
   LayoutDashboard,
+  Loader2,
+  Lock,
   LogOut,
   Mail,
   Menu,
@@ -30,7 +32,15 @@ import { useI18n } from "@/i18n/LocaleProvider";
 import type { TranslationKey } from "@/i18n/translations";
 import { cn } from "@/lib/utils";
 import ilsiLogo from "@/assets/ilsi-logo.png";
-import { api } from "@/lib/api";
+import {
+  api,
+  getCachedAuthProfile,
+  setCachedAuthProfile,
+  invalidateAuthCache,
+  invalidateStudentDashboardCache,
+  setStoredSessionToken,
+} from "@/lib/api";
+import { signOut } from "@/lib/auth-client";
 import { MandatoryPasswordChangeModal } from "@/components/auth/MandatoryPasswordChangeModal";
 import {
   isDesktopNotificationSupported,
@@ -120,10 +130,32 @@ export function AppShell({
   const navigate = useNavigate();
   const knownNotifIds = useRef<Set<string>>(new Set());
   const isFirstLoad = useRef<boolean>(true);
-  
+
+  const isAdminRoute = variant === "admin" || pathname.startsWith("/admin");
+
+  // Resolve initial cached profile ONLY on browser when verified in memory; NEVER trust SSR for protected shells
+  const initialCached = typeof window !== "undefined" ? getCachedAuthProfile() : null;
+  const initialHasAdminRole =
+    initialCached?.role === "ADMIN" || initialCached?.role === "SUPER_ADMIN";
+  const initialAuthStatus: "checking" | "authorized" | "unauthenticated" | "forbidden" =
+    initialCached
+      ? isAdminRoute && !initialHasAdminRole
+        ? "forbidden"
+        : "authorized"
+      : "checking";
+
+  const [authStatus, setAuthStatus] = useState<"checking" | "authorized" | "unauthenticated" | "forbidden">(
+    initialAuthStatus
+  );
+
+  useEffect(() => {
+    if (initialCached && !userProfile) {
+      setUserProfile(initialCached);
+    }
+  }, []);
+
   const isAdmin =
-    variant === "admin" ||
-    pathname.startsWith("/admin") ||
+    isAdminRoute ||
     userProfile?.role === "ADMIN" ||
     userProfile?.role === "SUPER_ADMIN";
   const effectiveVariant = isAdmin ? "admin" : "participant";
@@ -132,25 +164,67 @@ export function AppShell({
 
   // Auto-request desktop notification permission once authenticated if browser supports it
   useEffect(() => {
-    if (userProfile && isDesktopNotificationSupported() && getDesktopNotificationPermission() === "default") {
+    if (
+      authStatus === "authorized" &&
+      userProfile &&
+      isDesktopNotificationSupported() &&
+      getDesktopNotificationPermission() === "default"
+    ) {
       void requestDesktopNotificationPermission();
     }
-  }, [userProfile]);
+  }, [authStatus, userProfile]);
 
   useEffect(() => {
-    async function checkFirstLogin() {
+    let active = true;
+
+    async function verifyAccess() {
       try {
         const profile = await api.getProfile();
-        if (profile) {
-          setUserProfile(profile);
-          if (profile.firstLogin) {
-            setMustChangePassword(true);
-          }
+        if (!active) return;
+
+        if (!profile || !profile.id) {
+          invalidateAuthCache();
+          setStoredSessionToken(null);
+          setAuthStatus("unauthenticated");
+          void navigate({ to: "/login", replace: true });
+          return;
         }
-      } catch {
-        // Not authenticated or network issue
+
+        setCachedAuthProfile(profile);
+        setUserProfile(profile);
+
+        const userIsAdmin = profile.role === "ADMIN" || profile.role === "SUPER_ADMIN";
+        if (isAdminRoute && !userIsAdmin) {
+          setAuthStatus("forbidden");
+          void navigate({ to: "/dashboard", replace: true });
+          return;
+        }
+
+        setAuthStatus("authorized");
+        if (profile.firstLogin) {
+          setMustChangePassword(true);
+        }
+      } catch (err: any) {
+        if (!active) return;
+        const status = err?.status;
+        if (status === 401 || status === 403 || !getCachedAuthProfile()) {
+          invalidateAuthCache();
+          setStoredSessionToken(null);
+          setAuthStatus("unauthenticated");
+          void navigate({ to: "/login", replace: true });
+        }
       }
     }
+
+    void verifyAccess();
+
+    return () => {
+      active = false;
+    };
+  }, [isAdminRoute, pathname, navigate]);
+
+  useEffect(() => {
+    if (authStatus !== "authorized") return;
 
     async function checkUnread() {
       try {
@@ -197,7 +271,6 @@ export function AppShell({
       }
     }
 
-    void checkFirstLogin();
     void checkUnread();
 
     const interval = setInterval(() => {
@@ -205,7 +278,20 @@ export function AppShell({
     }, 15000);
 
     return () => clearInterval(interval);
-  }, [fr, effectiveVariant, navigate]);
+  }, [authStatus, fr, effectiveVariant, navigate]);
+
+  const handleLogout = async () => {
+    invalidateAuthCache();
+    invalidateStudentDashboardCache();
+    setStoredSessionToken(null);
+    setUserProfile(null);
+    try {
+      await signOut();
+    } catch {
+      // Ignore signout network issues and redirect to login
+    }
+    void navigate({ to: "/login", replace: true });
+  };
 
 
   const isActive = (to: string) =>
@@ -290,15 +376,64 @@ export function AppShell({
           {variant === "admin" ? (fr ? "Administrateur" : "Administrator") : fr ? "Participante" : "Participant"}
         </p>
       </div>
-      <Link
-        to="/login"
+      <button
+        type="button"
+        onClick={() => void handleLogout()}
         aria-label={t("nav.logout")}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-surface hover:text-foreground"
+        title={t("nav.logout")}
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer"
       >
         <LogOut className="size-4" />
-      </Link>
+      </button>
     </div>
   );
+
+  // SECURITY GATE: Never expose admin/protected layout, sidebar, or children before server verification
+  if (authStatus === "checking" || authStatus === "unauthenticated") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface px-4">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 className="size-7 animate-spin text-primary" />
+          <p className="text-sm font-medium text-muted-foreground">
+            {authStatus === "unauthenticated"
+              ? fr
+                ? "Redirection vers la connexion..."
+                : "Redirecting to login..."
+              : fr
+              ? "Vérification de votre session..."
+              : "Verifying session..."}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus === "forbidden") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface px-4">
+        <div className="max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm space-y-4">
+          <span className="mx-auto grid size-11 place-items-center rounded-full bg-destructive/10 text-destructive">
+            <Lock className="size-5" />
+          </span>
+          <div className="space-y-1">
+            <h2 className="text-lg font-semibold text-foreground">
+              {fr ? "Accès refusé" : "Access Denied"}
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {fr
+                ? "Vous n'avez pas les droits administrateur requis pour accéder à cette page."
+                : "Administrator privileges are required to access this area."}
+            </p>
+          </div>
+          <Button asChild className="rounded-full">
+            <Link to="/dashboard">
+              {fr ? "Retour au tableau de bord" : "Return to Dashboard"}
+            </Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-surface">

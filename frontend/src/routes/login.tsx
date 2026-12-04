@@ -6,7 +6,7 @@ import { z } from "zod";
 import { ArrowLeft, Eye, EyeOff, Loader2, Mail } from "lucide-react";
 import { toast } from "sonner";
 import { signIn } from "@/lib/auth-client";
-import { setStoredSessionToken } from "@/lib/api";
+import { setStoredSessionToken, invalidateAuthCache, invalidateStudentDashboardCache } from "@/lib/api";
 import {
   AuthLayout,
   FieldLabel,
@@ -61,6 +61,8 @@ function LoginPage() {
         return;
       }
 
+      invalidateAuthCache();
+      invalidateStudentDashboardCache();
       if ((res.data as any)?.token) {
         setStoredSessionToken((res.data as any).token);
       }

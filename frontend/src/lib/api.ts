@@ -2,12 +2,37 @@ import { formatHumanErrorMessage } from "./humanError";
 
 const API_BASE = ((import.meta.env as any).VITE_BACKEND_URL || "http://localhost:4000").replace(/\/+$/, "");
 
+let cachedProfileMem: { data: any; timestamp: number } | null = null;
+
+export function invalidateAuthCache() {
+  cachedProfileMem = null;
+}
+
+export function getCachedAuthProfile(): any | null {
+  if (typeof window === "undefined" || !cachedProfileMem) return null;
+  if (Date.now() - cachedProfileMem.timestamp > 5 * 60 * 1000) {
+    cachedProfileMem = null;
+    return null;
+  }
+  return cachedProfileMem.data;
+}
+
+export function setCachedAuthProfile(profile: any | null) {
+  if (typeof window === "undefined") return;
+  if (!profile) {
+    cachedProfileMem = null;
+  } else {
+    cachedProfileMem = { data: profile, timestamp: Date.now() };
+  }
+}
+
 export function setStoredSessionToken(token: string | null) {
   if (typeof window === "undefined") return;
   if (token) {
     localStorage.setItem("ilsi_token", token);
   } else {
     localStorage.removeItem("ilsi_token");
+    invalidateAuthCache();
   }
 }
 
@@ -52,6 +77,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     const cleanMsg = formatHumanErrorMessage(rawError, `Request failed with status ${res.status}`);
     const code = data?.error?.code || "API_ERROR";
     const error: any = new Error(cleanMsg);
+    error.status = res.status;
     error.code = code;
     error.details = data?.error?.details;
     throw error;
